@@ -1,0 +1,8 @@
+{
+  "what": "An experimental VCS3-inspired synthesizer firmware for the M-VAVE FM-1 featuring a modulation matrix and virtual joystick control. Built with AI assistance; untested on physical hardware, flash at your own risk.",
+  "author": "DanielB",
+  "kinds": ["synth"],
+  "image": "docs/card.png",
+  "color": "#FF7A00",
+  "sounds": "own"
+}

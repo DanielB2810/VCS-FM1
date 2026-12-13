@@ -1,0 +1,10 @@
+name = "VCS3"
+id_prefix = "FM-1_88"
+usb_manufacturer = "DIY"
+usb_product = "VCS 3 FM-1"
+ble = false
+tagline = "three oscillators with exponential FM"
+author = "DIY"
+description = "A monophonic synth with three oscillators, noise and exponential FM."
+tags = ["synth"]
+licence = "MPL-2.0"
