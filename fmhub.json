@@ -1,5 +1,5 @@
 {
-  "what": "An experimental VCS3-inspired synthesizer firmware for the M-VAVE FM-1 featuring a modulation matrix and virtual joystick control. Built with AI assistance; untested on physical hardware, flash at your own risk.",
+  "what": "VCS3-inspired synthesizer firmware for the M-VAVE FM-1 featuring a modulation matrix and virtual joystick control. Compatible with both Puya and UC25HQ80 flash chips.",
   "author": "DanielB",
   "kinds": ["synth"],
   "image": "docs/card.png",
