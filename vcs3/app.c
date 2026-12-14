@@ -4,10 +4,11 @@
  * Alle namen beginnen met vc_ of VC_: de app wordt in een "unity build" met het platform samengevoegd. */
 #include "fastmath.h"
 
-#define VC_MAGIC 0x44523403u
+#define VC_VERSION "1.1.0"
+#define VC_MAGIC 0x44523404u
 enum { VC_SIN, VC_TRI, VC_SAW, VC_SQR };
 enum { S_O1, S_O2, S_O3, S_NOI, S_RING, S_ENV, S_FLT, S_JX, S_JY, NSRC };            /* bronnen (rijen) */
-enum { D_O1, D_O2, D_O3, D_CUT, D_FIN, D_OUT, D_AMP, NDST };            /* bestemmingen (kolommen) */
+enum { D_O1, D_O2, D_O3, D_CUT, D_FIN, D_OUT, D_AMP, D_RNG, D_MTR, NDST };            /* bestemmingen (kolommen) */
 enum { PG_O1, PG_O2, PG_O3, PG_MIX, PG_FLT, PG_ENV, PG_JOY, PG_MTX, NPAGE };
 #define VC_FS 88200.0f
 
@@ -15,30 +16,31 @@ static struct {
     uint32_t magic;
     int8_t v[7][4];
     int8_t m[NSRC][NDST];
+    int16_t vern[3];                           /* de drie vernier-dials: 0..999 */
     int8_t octave, loop;
 } vc_set;
 
 typedef struct { const char *name; int8_t lo, hi, def; } vc_par_t;
 static const vc_par_t VC_PAR[7][4] = {
-    {{"FREQ", -48, 48, 0},  {"SHAPE", 0, 3, VC_SAW}, {"FINE", -99, 99, 0}, {"KEY", 0, 1, 1}},
-    {{"FREQ", -48, 48, 0},  {"SHAPE", 0, 3, VC_SQR}, {"FINE", -99, 99, 7}, {"KEY", 0, 1, 1}},
-    {{"FREQ", -48, 48, 0},  {"SHAPE", 0, 3, VC_SIN}, {"FINE", -99, 99, 0}, {"LFO", 0, 1, 1}},
-    {{"COLOR", 0, 100, 100}, {"REVERB", 0, 100, 15},  {"DECAY", 0, 100, 50},  {"LEVEL", 0, 100, 70}},
-    {{"CUTOFF", 0, 100, 65},   {"RESON", 0, 100, 20},    {"KEY", 0, 100, 50},  {"-", 0, 0, 0}},
-    {{"ATTACK", 0, 100, 10},   {"ON", 0, 100, 40},    {"DECAY", 0, 100, 50},   {"OFF", 0, 100, 40}},
-    {{"X", -99, 99, 0},        {"Y", -99, 99, 0},     {"X RANGE", 0, 100, 100}, {"Y RANGE", 0, 100, 100}},
+    {{"FREQ", 0, 0, 0},     {"SHAPE", 0, 3, VC_SAW}, {"FINE", -99, 99, 0}, {"KEY", 0, 1, 1}},
+    {{"FREQ", 0, 0, 0},     {"SHAPE", 0, 3, VC_SQR}, {"FINE", -99, 99, 7}, {"KEY", 0, 1, 1}},
+    {{"FREQ", 0, 0, 0},     {"SHAPE", 0, 3, VC_SIN}, {"FINE", -99, 99, 0}, {"LFO", 0, 1, 1}},
+    {{"COLOR", 0, 100, 60}, {"REVERB", 0, 100, 35},  {"DECAY", 0, 100, 60},  {"LEVEL", 0, 100, 70}},
+    {{"CUTOFF", 0, 100, 40}, {"RESON", 0, 100, 92},  {"KEY", 0, 100, 50},    {"-", 0, 0, 0}},
+    {{"ATTACK", 0, 100, 33}, {"ON", 0, 100, 33},     {"DECAY", 0, 100, 56},  {"OFF", 0, 100, 49}},
+    {{"X", -99, 99, 0},     {"Y", -99, 99, 0},       {"X RANGE", 0, 100, 100}, {"Y RANGE", 0, 100, 100}},
 };
 static const char *const VC_WAVE[4] = {"SIN", "TRI", "SAW", "SQR"};
 static const char *const VC_SRC[NSRC] = {"OSC1", "OSC2", "OSC3", "NOISE", "RING", "TRAP", "FILT", "JOY X", "JOY Y"};
-static const char *const VC_DST[NDST] = {"OSC1 FREQ", "OSC2 FREQ", "OSC3 FREQ", "CUTOFF", "FILTER IN", "OUTPUT", "LEVEL"};
-static const char *const VC_DST_S[NDST] = {"F1", "F2", "F3", "CUT", "IN", "OUT", "LVL"};
+static const char *const VC_DST[NDST] = {"OSC1 FREQ", "OSC2 FREQ", "OSC3 FREQ", "CUTOFF", "FILTER IN", "OUTPUT", "LEVEL", "RING IN", "METER"};
+static const char *const VC_DST_S[NDST] = {"F1", "F2", "F3", "CUT", "IN", "OUT", "LVL", "RNG", "MTR"};
 
 /* ------------------------------------------------------------------ geluid --- */
 static volatile int32_t vc_note = -1, vc_pitch = 60;
 static volatile int vc_drone;
 static float vc_ph[3], vc_src[NSRC], vc_noise_lp, vc_jx, vc_jy;
 static float vc_ic1, vc_ic2;                   /* filtertoestand */
-static float vc_env;
+static float vc_env, vc_meter;
 static int vc_stage, vc_was_gate;
 static uint32_t vc_cnt, vc_rng = 22222u;
 #define VC_NSCOPE 220
@@ -123,16 +125,20 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     uint8_t ps[NSRC * NDST], pd[NSRC * NDST];
     float pg[NSRC * NDST];
     float key, inc1, inc2, inc3, noise_col, cut_oct0, g0, k_res, vol, rev_mix, rev_fb, gain;
-    float a_inc, d_inc, jx_t, jy_t;
+    float a_inc, d_inc, jx_t, jy_t, sm1, sm2, sm3, rxg = 1.0f, ryg = 1.0f;
+    int rxs = S_O1, rys = S_O2, nr = 0;
     uint32_t on_cnt, off_cnt;
     int gate;
 
     vc_midi_in();
     key = (float)(vc_pitch - 69);
-    inc1 = vc_hz_inc((vc_set.v[PG_O1][3] ? key : 0.0f) + vc_set.v[PG_O1][0] + vc_set.v[PG_O1][2] * 0.01f);
-    inc2 = vc_hz_inc((vc_set.v[PG_O2][3] ? key : 0.0f) + vc_set.v[PG_O2][0] + vc_set.v[PG_O2][2] * 0.01f);
-    inc3 = vc_set.v[PG_O3][3] ? vc_hz_inc((float)vc_set.v[PG_O3][0] - 96.0f + vc_set.v[PG_O3][2] * 0.01f)
-                              : vc_hz_inc(key + vc_set.v[PG_O3][0] + vc_set.v[PG_O3][2] * 0.01f);
+    sm1 = ((float)vc_set.vern[0] - 500.0f) * 0.096f;     /* vernier: 10 slagen = 96 halve tonen */
+    sm2 = ((float)vc_set.vern[1] - 500.0f) * 0.096f;
+    sm3 = ((float)vc_set.vern[2] - 500.0f) * 0.096f;
+    inc1 = vc_hz_inc((vc_set.v[PG_O1][3] ? key : 0.0f) + sm1 + vc_set.v[PG_O1][2] * 0.01f);
+    inc2 = vc_hz_inc((vc_set.v[PG_O2][3] ? key : 0.0f) + sm2 + vc_set.v[PG_O2][2] * 0.01f);
+    inc3 = vc_set.v[PG_O3][3] ? vc_hz_inc(sm3 - 96.0f + vc_set.v[PG_O3][2] * 0.01f)
+                              : vc_hz_inc(key + sm3 + vc_set.v[PG_O3][2] * 0.01f);
     noise_col = 0.02f + 0.98f * vc_set.v[PG_MIX][0] / 100.0f;
     rev_mix = vc_set.v[PG_MIX][1] / 100.0f;
     rev_fb = 0.70f + 0.28f * vc_set.v[PG_MIX][2] / 100.0f;
@@ -153,6 +159,12 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     gate = vc_note >= 0 || vc_drone;
     gain = (float)master_q12 / 4096.0f * 8000000.0f * vol;
 
+    for (s = 0; s < NSRC; s++)                  /* RNG: de eerste twee pennen zijn de ingangen van de ringmodulator */
+        if (s != S_RING && vc_set.m[s][D_RNG]) {
+            float g = vc_set.m[s][D_RNG] / 99.0f;
+            if (nr == 0) { rxs = s; rxg = g; } else if (nr == 1) { rys = s; ryg = g; }
+            nr++;
+        }
     for (s = 0; s < NSRC; s++)                  /* actieve matrixpunten */
         for (d = 0; d < NDST; d++)
             if (vc_set.m[s][d]) {
@@ -181,12 +193,12 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
             vc_noise_lp += noise_col * (white - vc_noise_lp);
 
             /* envelope (trapezium) */
-            if (vc_set.loop) {
-                if (vc_stage == 0) vc_stage = 1;
+            if (vc_set.loop) {                  /* herhaalt zichzelf zolang een toets (of de drone) aan is */
+                if (vc_stage == 0 && gate) vc_stage = 1;
                 if (vc_stage == 1) { vc_env += a_inc; if (vc_env >= 1.0f) { vc_env = 1.0f; vc_stage = 2; vc_cnt = on_cnt; } }
                 else if (vc_stage == 2) { if (vc_cnt) vc_cnt--; else vc_stage = 3; }
                 else if (vc_stage == 3) { vc_env -= d_inc; if (vc_env <= 0.0f) { vc_env = 0.0f; vc_stage = 4; vc_cnt = off_cnt; } }
-                else { if (vc_cnt) vc_cnt--; else vc_stage = 1; }
+                else if (vc_stage == 4) { if (vc_cnt) vc_cnt--; else vc_stage = gate ? 1 : 0; }
             } else {
                 if (vc_stage == 1) { vc_env += a_inc; if (vc_env >= 1.0f) { vc_env = 1.0f; vc_stage = 2; } }
                 else if (vc_stage == 2) { if (!gate) vc_stage = 3; }
@@ -196,11 +208,11 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
 
             vc_src[S_O1] = o1; vc_src[S_O2] = o2; vc_src[S_O3] = o3;
             vc_src[S_NOI] = vc_noise_lp * 1.6f;
-            vc_src[S_RING] = o1 * o2;
             vc_src[S_ENV] = vc_env;
             vc_jx += 0.001f * (jx_t - vc_jx);            /* gladgestreken: geen krakjes bij het draaien */
             vc_jy += 0.001f * (jy_t - vc_jy);
             vc_src[S_JX] = vc_jx; vc_src[S_JY] = vc_jy;
+            vc_src[S_RING] = vc_src[rxs] * rxg * vc_src[rys] * ryg;
 
             for (p = 0; p < np; p++)            /* filteringang en cutoff-modulatie */
                 if (pd[p] == D_FIN) acc[D_FIN] += vc_src[ps[p]] * pg[p];
@@ -243,27 +255,39 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
             lr[2 * i] = lr[2 * i + 1] = (int32_t)(y * gain);
         }
     }
+    {                                           /* de naaldmeter: MTR-pennen, of anders de trapezium */
+        float m = 0.0f;
+        int hm = 0;
+        for (p = 0; p < np; p++)
+            if (pd[p] == D_MTR) { m += vc_src[ps[p]] * pg[p]; hm = 1; }
+        if (!hm) m = vc_env;
+        vc_meter += 0.12f * (fm_clampf(fm_fabsf(m), 0.0f, 1.0f) - vc_meter);
+    }
 }
 
-void app_panic(void) { vc_note = -1; vc_drone = 0; vc_env = 0.0f; vc_stage = 0; }
+void app_panic(void) { vc_note = -1; vc_drone = 0; vc_env = 0.0f; vc_stage = 0; vc_meter = 0.0f; }
 
 static void vc_defaults(void)
 {
     int p, k;
     vc_set.magic = VC_MAGIC;
     vc_set.octave = 0;
-    vc_set.loop = 0;
+    vc_set.loop = 1;                           /* de standaardpatch pulseert zelf */
+    vc_set.vern[0] = 500; vc_set.vern[1] = 500; vc_set.vern[2] = 802;   /* OSC 3 = LFO van ca. 9 Hz */
     for (p = 0; p < 7; p++)
         for (k = 0; k < 4; k++)
             vc_set.v[p][k] = VC_PAR[p][k].def;
     for (p = 0; p < NSRC; p++)
         for (k = 0; k < NDST; k++)
             vc_set.m[p][k] = 0;
-    vc_set.m[S_O1][D_FIN] = 99;                /* een speelbaar beginpunt */
-    vc_set.m[S_O2][D_FIN] = 60;
+    vc_set.m[S_O1][D_FIN] = 80;                /* sci-fi pulse: osc 1 + ruis naar het filter ... */
+    vc_set.m[S_NOI][D_FIN] = 25;
     vc_set.m[S_FLT][D_OUT] = 99;
-    vc_set.m[S_ENV][D_AMP] = 99;
-    vc_set.m[S_ENV][D_CUT] = 40;
+    vc_set.m[S_ENV][D_AMP] = 75;               /* ... de trapezium (ca. 5 Hz, in lus) opent en sluit het geluid ... */
+    vc_set.m[S_ENV][D_CUT] = 55;               /* ... en veegt het filter open */
+    vc_set.m[S_O3][D_CUT] = 40;                /* osc 3 als tweede LFO (ca. 9 Hz) op het filter */
+    vc_set.m[S_ENV][D_O1] = 18;                /* en op de toonhoogte van osc 1 */
+    vc_set.m[S_O3][D_O1] = 22;
 }
 
 void app_init(void)
@@ -304,7 +328,7 @@ static void vc_input(void)
     if (down & (1u << B_OCTDN)) { vc_note = -1; vc_set.octave = (int8_t)clamp(vc_set.octave - 1, -2, 2); vc_redraw = 1; }
     if (down & (1u << B_OCTUP)) { vc_note = -1; vc_set.octave = (int8_t)clamp(vc_set.octave + 1, -2, 2); vc_redraw = 1; }
     if (down & (1u << B_PLAY)) { vc_drone = !vc_drone; app_say(vc_drone ? "DRONE ON" : "DRONE OFF", ""); }
-    if (down & (1u << B_ENV)) { vc_set.loop = !vc_set.loop; vc_stage = vc_set.loop ? 1 : 0; app_say(vc_set.loop ? "TRAP LOOP" : "TRAP KEY", ""); }
+    if (down & (1u << B_ENV)) { vc_set.loop = !vc_set.loop; vc_stage = 0; app_say(vc_set.loop ? "TRAP LOOP" : "TRAP KEY", ""); }
     if (down & (1u << B_SAVE))
         app_say(plat_store_save(OBJ_SETTINGS, &vc_set, sizeof vc_set) == 0 ? "SAVED" : "ERROR", "");
     if ((e = plat_enc(EN_SELECT)) != 0) {
@@ -319,7 +343,12 @@ static void vc_input(void)
         if ((e = plat_enc(EN_K3)) != 0) { *pt = (int8_t)clamp(*pt + 5 * e, -99, 99); vc_redraw = 1; }
         if ((e = plat_enc(EN_K4)) != 0) { *pt = (int8_t)clamp(*pt + e, -99, 99); vc_redraw = 1; }
     } else {
-        for (k = 0; k < 4; k++) {
+        if (vc_page <= PG_O3 && (e = plat_enc(EN_K1)) != 0) {      /* de vernier: fijne stappen, snel draaien = grover */
+            int32_t st = (e > 1 || e < -1) ? e * 4 : e;
+            vc_set.vern[vc_page] = (int16_t)clamp(vc_set.vern[vc_page] + st, 0, 999);
+            vc_redraw = 1;
+        }
+        for (k = (vc_page <= PG_O3 ? 1u : 0u); k < 4; k++) {
             const vc_par_t *p = &VC_PAR[vc_page][k];
             if ((e = plat_enc(EN_K1 + (int)k)) != 0) {
                 vc_set.v[vc_page][k] = (int8_t)clamp(vc_set.v[vc_page][k] + e, p->lo, p->hi);
@@ -369,27 +398,43 @@ static void vc_disc(int cx, int cy, int r, uint16_t c)
 
 static void vc_hline(int x, int y, int w, uint16_t c) { cv_rect(x, y, w, 1, c); }
 
-/* een knop met schaal: t = 0..1 over 270 graden; ndet > 0: een schakelaar met die standen */
-static void vc_knob(int cx, int cy, float t, int ndet)
+#define VC_BLUE RGB(60, 110, 230)
+#define VC_GREEN RGB(60, 190, 90)
+#define VC_YELLOW RGB(235, 200, 50)
+#define VC_RED RGB(220, 50, 45)
+#define VC_WHITE RGB(235, 235, 235)
+
+/* VCS 3-kleurcodes: blauw = sub-frequentie/sync, groen = golfvorm, geel = filter, rood = envelope, wit = niveau */
+static uint16_t vc_cap(int page, int k)
+{
+    if (page <= PG_O3) return k == 1 ? VC_GREEN : VC_BLUE;
+    if (page == PG_FLT) return VC_YELLOW;
+    if (page == PG_ENV) return VC_RED;
+    return VC_WHITE;
+}
+
+/* een knop met schaal en gekleurde kap: t = 0..1 over 270 graden; ndet > 0: een schakelaar met die standen */
+static void vc_knob(int cx, int cy, int R, float t, int ndet, uint16_t cap)
 {
     int i, nt = ndet ? ndet : 11;
-    float a, sn, cs;
+    float a, sn, cs, f;
     for (i = 0; i < nt; i++) {
-        float f = ndet ? (ndet == 2 ? 0.30f + 0.40f * (float)i : 0.10f + 0.80f * (float)i / (float)(ndet - 1))
-                       : (float)i / 10.0f;
-        int r0 = 24, r1 = (!ndet && (i % 5) != 0) ? 27 : 30;
+        int r0 = R + 4, r1 = (!ndet && (i % 5) != 0) ? R + 7 : R + 10;
+        f = ndet ? (ndet == 2 ? 0.30f + 0.40f * (float)i : 0.10f + 0.80f * (float)i / (float)(ndet - 1)) : (float)i / 10.0f;
         a = (-135.0f + 270.0f * f) * 0.0174533f;
         sn = fm_sinf(a); cs = fm_cosf(a);
         cv_line(cx + (int)(sn * (float)r0), cy - (int)(cs * (float)r0), cx + (int)(sn * (float)r1), cy - (int)(cs * (float)r1), VC_INK);
     }
-    vc_disc(cx, cy, 21, VC_RULE);                /* rand */
-    vc_disc(cx, cy, 20, RGB(10, 10, 12));        /* knop */
-    vc_disc(cx, cy, 15, RGB(26, 26, 30));        /* kap */
-    vc_disc(cx - 7, cy - 8, 3, RGB(52, 52, 58)); /* glans */
-    a = (-135.0f + 270.0f * (ndet ? (ndet == 2 ? 0.30f + 0.40f * t : 0.10f + 0.80f * t) : t)) * 0.0174533f;
+    vc_disc(cx, cy, R + 1, VC_RULE);
+    vc_disc(cx, cy, R, RGB(10, 10, 12));
+    vc_disc(cx, cy, R * 3 / 4 + 1, cap);                     /* gekleurde kap */
+    vc_disc(cx, cy, R * 3 / 4 - 2, RGB(22, 22, 26));
+    vc_disc(cx - R * 7 / 20, cy - R * 2 / 5, R * 3 / 20 + 1, RGB(52, 52, 58));
+    f = ndet ? (ndet == 2 ? 0.30f + 0.40f * t : 0.10f + 0.80f * t) : t;
+    a = (-135.0f + 270.0f * f) * 0.0174533f;
     sn = fm_sinf(a); cs = fm_cosf(a);
-    cv_line(cx + (int)(sn * 5.0f), cy - (int)(cs * 5.0f), cx + (int)(sn * 20.0f), cy - (int)(cs * 20.0f), VC_INK);
-    cv_line(cx + (int)(sn * 5.0f) + 1, cy - (int)(cs * 5.0f), cx + (int)(sn * 20.0f) + 1, cy - (int)(cs * 20.0f), VC_INK);
+    cv_line(cx + (int)(sn * (float)(R / 4)), cy - (int)(cs * (float)(R / 4)), cx + (int)(sn * (float)(R - 1)), cy - (int)(cs * (float)(R - 1)), VC_INK);
+    cv_line(cx + (int)(sn * (float)(R / 4)) + 1, cy - (int)(cs * (float)(R / 4)), cx + (int)(sn * (float)(R - 1)) + 1, cy - (int)(cs * (float)(R - 1)), VC_INK);
 }
 
 static void vc_lamp(int x, int y, int on, uint16_t col)
@@ -457,17 +502,85 @@ static uint16_t vc_pin_colour(int v)
     return RGB(240, 240, 235);                   /* wit: vol */
 }
 
+/* de zilver-met-zwarte multi-turn vernier van de VCS 3: ring met maatstreepjes draait mee,
+ * zwarte plaat met wijzer, en een venstertje met de slagen (0-9) en de fijne stand (00-99) */
+static void vc_vernier(int cx, int cy, int P)
+{
+    int i, R = 40;
+    char t[8];
+    float rot = (float)(P % 100) * 0.0628319f, a, sn, cs;
+    vc_disc(cx, cy, R, RGB(104, 106, 112));
+    vc_disc(cx, cy, R - 1, RGB(188, 190, 196));
+    vc_disc(cx, cy, R - 3, RGB(204, 206, 211));
+    for (i = 0; i < 100; i++) {                         /* de maatstreepjes langs de rand */
+        int len = (i % 10 == 0) ? 8 : 4;
+        a = rot + (float)i * 0.0628319f;
+        sn = fm_sinf(a); cs = fm_cosf(a);
+        cv_line(cx + (int)(sn * (float)(R - 3)), cy - (int)(cs * (float)(R - 3)),
+                cx + (int)(sn * (float)(R - 3 - len)), cy - (int)(cs * (float)(R - 3 - len)), RGB(20, 20, 22));
+    }
+    vc_disc(cx, cy, R - 12, RGB(70, 70, 74));
+    vc_disc(cx, cy, R - 13, RGB(14, 14, 16));           /* de matzwarte plaat */
+    a = rot; sn = fm_sinf(a); cs = fm_cosf(a);          /* de witte wijzer */
+    cv_line(cx + (int)(sn * 15.0f), cy - (int)(cs * 15.0f), cx + (int)(sn * 26.0f), cy - (int)(cs * 26.0f), VC_INK);
+    cv_line(cx + (int)(sn * 15.0f) + 1, cy - (int)(cs * 15.0f), cx + (int)(sn * 26.0f) + 1, cy - (int)(cs * 26.0f), VC_INK);
+    cv_rect(cx - 2, cy - R - 4, 5, 2, VC_INK);          /* vast referentiemerkje boven de ring */
+    cv_rect(cx - 1, cy - R - 2, 3, 2, VC_INK);
+    cv_rect(cx - 18, cy - 7, 36, 15, RGB(120, 120, 124));   /* het afleesvenstertje */
+    cv_rect(cx - 17, cy - 6, 34, 13, RGB(228, 228, 218));
+    t[0] = (char)('0' + P / 100); t[1] = '|'; t[2] = (char)('0' + P / 10 % 10); t[3] = (char)('0' + P % 10); t[4] = 0;
+    cv_text(cx - text_w(&FONT_XS, t) / 2, cy - 6, &FONT_XS, t, RGB(16, 16, 18));
+}
+
+/* de rode envelope-led: fel tijdens attack/on, dimmend tijdens decay, donkerrood tijdens off */
+static void vc_led(int cx, int cy, int r)
+{
+    float lv = (vc_stage == 1 || vc_stage == 2) ? 1.0f : (vc_stage == 3 ? fm_clampf(vc_env, 0.0f, 1.0f) : 0.0f);
+    vc_disc(cx, cy, r + 1, VC_RULE);
+    vc_disc(cx, cy, r, RGB(62 + (int)(193.0f * lv), 8 + (int)(40.0f * lv), 8 + (int)(26.0f * lv)));
+    if (lv > 0.5f) vc_disc(cx - r / 3, cy - r / 3, r / 3, RGB(255, 190, 170));
+}
+
+/* de analoge naaldmeter: crème plaat, zwarte boog en wijzer; MTR-kolom (anders de trapezium) */
+static void vc_meter_draw(void)
+{
+    int i, cx = 210, cy = 70, px = 0, py = 0;
+    float a, sn, cs, pos = fm_clampf(vc_meter, 0.0f, 1.0f);
+    cv_text(cx - text_w(&FONT_XS, "METER") / 2, 0, &FONT_XS, "METER", VC_INK);
+    cv_rect(183, 14, 54, 62, RGB(96, 92, 76));
+    cv_rect(184, 15, 52, 60, RGB(236, 228, 200));
+    for (i = 0; i <= 20; i++) {
+        a = (-50.0f + 5.0f * (float)i) * 0.0174533f;
+        sn = fm_sinf(a); cs = fm_cosf(a);
+        if (i > 0) cv_line(px, py, cx + (int)(sn * 30.0f), cy - (int)(cs * 30.0f), RGB(16, 16, 18));
+        px = cx + (int)(sn * 30.0f); py = cy - (int)(cs * 30.0f);
+        if (i % 5 == 0)
+            cv_line(px, py, cx + (int)(sn * 36.0f), cy - (int)(cs * 36.0f), RGB(16, 16, 18));
+    }
+    a = (-50.0f + 100.0f * pos) * 0.0174533f;
+    sn = fm_sinf(a); cs = fm_cosf(a);
+    cv_line(cx, cy, cx + (int)(sn * 28.0f), cy - (int)(cs * 28.0f), RGB(10, 10, 12));
+    cv_line(cx + 1, cy, cx + 1 + (int)(sn * 28.0f), cy - (int)(cs * 28.0f), RGB(10, 10, 12));
+    vc_disc(cx, cy, 3, RGB(10, 10, 12));
+}
+
+static const char *vc_pin_name(int v) { return v < 0 ? "RED" : v == 0 ? "-" : v <= 33 ? "BLUE" : v <= 66 ? "GREEN" : "WHITE"; }
+
+#define VC_MX0 44
+#define VC_CW 21
+#define VC_MY0 13
+#define VC_RH 14
 static void vc_draw_matrix(void)
 {
-    int r, c;
+    int r, c, x, y;
     for (c = 0; c < NDST; c++)
-        cv_text(46 + c * 27 + (27 - text_w(&FONT_XS, VC_DST_S[c])) / 2, 0, &FONT_XS, VC_DST_S[c], c == vc_col ? VC_INK : VC_INK2);
-    vc_hline(46, 13 + vc_row * 14 + 7, NDST * 27, RGB(52, 52, 56));                  /* kruis van de cursor */
-    cv_rect(46 + vc_col * 27 + 13, 13, 1, NSRC * 14, RGB(52, 52, 56));
+        cv_text(VC_MX0 + c * VC_CW + (VC_CW - text_w(&FONT_XS, VC_DST_S[c])) / 2, 0, &FONT_XS, VC_DST_S[c], c == vc_col ? VC_INK : VC_INK2);
+    vc_hline(VC_MX0, VC_MY0 + vc_row * VC_RH + 7, NDST * VC_CW, RGB(52, 52, 56));         /* kruis van de cursor */
+    cv_rect(VC_MX0 + vc_col * VC_CW + 10, VC_MY0, 1, NSRC * VC_RH, RGB(52, 52, 56));
     for (r = 0; r < NSRC; r++) {
-        cv_text(2, 13 + r * 14 + 1, &FONT_XS, VC_SRC[r], r == vc_row ? VC_INK : VC_INK2);
+        cv_text(2, VC_MY0 + r * VC_RH + 1, &FONT_XS, VC_SRC[r], r == vc_row ? VC_INK : VC_INK2);
         for (c = 0; c < NDST; c++) {
-            int cx = 46 + c * 27 + 13, cy = 13 + r * 14 + 7, v = vc_set.m[r][c];
+            int cx = VC_MX0 + c * VC_CW + 10, cy = VC_MY0 + r * VC_RH + 7, v = vc_set.m[r][c];
             vc_disc(cx, cy, 3, RGB(96, 96, 102));        /* gat */
             vc_disc(cx, cy, 1, RGB(6, 6, 8));
             if (v) {
@@ -477,11 +590,9 @@ static void vc_draw_matrix(void)
             }
         }
     }
-    {                                                    /* haken om het gekozen punt */
-        int x = 46 + vc_col * 27, y = 13 + vc_row * 14;
-        cv_rect(x, y, 27, 1, VC_INK); cv_rect(x, y + 13, 27, 1, VC_INK);
-        cv_rect(x, y, 1, 14, VC_INK); cv_rect(x + 26, y, 1, 14, VC_INK);
-    }
+    x = VC_MX0 + vc_col * VC_CW; y = VC_MY0 + vc_row * VC_RH;      /* haken om het gekozen punt */
+    cv_rect(x, y, VC_CW, 1, VC_INK); cv_rect(x, y + VC_RH - 1, VC_CW, 1, VC_INK);
+    cv_rect(x, y, 1, VC_RH, VC_INK); cv_rect(x + VC_CW - 1, y, 1, VC_RH, VC_INK);
 }
 
 static void vc_draw(void)
@@ -490,36 +601,53 @@ static void vc_draw(void)
     char t[24];
     static const char *const NAME[NPAGE] = {"OSCILLATOR 1", "OSCILLATOR 2", "OSCILLATOR 3", "OUTPUT", "FILTER", "TRAPEZOID", "JOYSTICK", "MATRIX"};
 
-    /* kop: opdruk, titel, paginapuntjes */
+    /* kop: opdruk, titel, envelope-led, paginapuntjes */
     cv_begin(240, 48, VC_PANEL);
     cv_text(8, 4, &FONT_XS, "VCS 3", VC_INK2);
     cv_text(8, 18, &FONT_B, NAME[vc_page], VC_INK);
+    vc_led(142, 10, 4);
     for (k = 0; k < NPAGE; k++)
         vc_disc(158 + k * 11, 10, k == vc_page ? 3 : 2, k == vc_page ? C_HI : VC_RULE);
+    if (vc_page == PG_ENV) {
+        cv_text(184, 24, &FONT_XS, "ENV", VC_INK2);
+        vc_led(214, 30, 8);
+    }
     vc_hline(8, 44, 224, VC_INK);
     cv_blit(0, 0);
 
-    /* midden: de knoppen of de matrix */
+    /* midden: vernier + knoppen, of de matrix */
     cv_begin(240, 144, VC_PANEL);
     if (vc_page == PG_MTX) {
         vc_draw_matrix();
+    } else if (vc_page <= PG_O3) {
+        cv_text(64 - text_w(&FONT_XS, "FREQ") / 2, 0, &FONT_XS, "FREQ", VC_INK);
+        vc_vernier(64, 58, vc_set.vern[vc_page]);
+        for (k = 1; k < 4; k++) {
+            const vc_par_t *p = &VC_PAR[vc_page][k];
+            const char *val = t;
+            int cx = 136 + (k - 1) * 40, ndet = k == 1 ? 4 : (k == 3 ? 2 : 0);
+            float tt = (float)(vc_set.v[vc_page][k] - p->lo) / (float)(p->hi - p->lo);
+            cv_text(cx - text_w(&FONT_XS, p->name) / 2, 14, &FONT_XS, p->name, VC_INK);
+            vc_knob(cx, 44, 11, tt, ndet, vc_cap(vc_page, k));
+            if (ndet == 4) val = VC_WAVE[vc_set.v[vc_page][k]];
+            else if (ndet == 2) val = vc_set.v[vc_page][k] ? "ON" : "OFF";
+            else vc_num(vc_set.v[vc_page][k], t);
+            cv_text(cx - text_w(&FONT_B, val) / 2, 66, &FONT_B, val, C_HI);
+        }
+        vc_window_scope();
     } else {
         for (k = 0; k < 4; k++) {
             const vc_par_t *p = &VC_PAR[vc_page][k];
-            const char *val = t;
-            int cx = 30 + k * 60, ndet = 0;
+            int cx = 30 + k * 60;
             float tt;
             if (p->name[0] == '-') continue;
-            if (vc_page <= PG_O3 && k == 1) ndet = 4;
-            else if (vc_page <= PG_O3 && k == 3) ndet = 2;
             tt = (float)(vc_set.v[vc_page][k] - p->lo) / (float)(p->hi - p->lo);
             cv_text(cx - text_w(&FONT_XS, p->name) / 2, 0, &FONT_XS, p->name, VC_INK);
-            vc_knob(cx, 46, tt, ndet);
-            if (ndet == 4) val = VC_WAVE[vc_set.v[vc_page][k]];
-            else if (ndet == 2) val = vc_set.v[vc_page][k] ? ("ON") : "OFF";
-            else vc_num(vc_set.v[vc_page][k], t);
-            cv_text(cx - text_w(&FONT_B, val) / 2, 80, &FONT_B, val, C_HI);
+            vc_knob(cx, 46, 20, tt, 0, vc_cap(vc_page, k));
+            vc_num(vc_set.v[vc_page][k], t);
+            cv_text(cx - text_w(&FONT_B, t) / 2, 80, &FONT_B, t, C_HI);
         }
+        if (vc_page == PG_FLT) vc_meter_draw();
         if (vc_page == PG_ENV) vc_window_env();
         else if (vc_page == PG_JOY) vc_window_joy();
         else vc_window_scope();
@@ -538,8 +666,9 @@ static void vc_draw(void)
         cv_text(8, 8, &FONT_B, t, VC_INK);
         vc_num(v, t);
         cv_text(8, 28, &FONT_XS, "LEVEL", VC_INK2);
-        cv_text(56, 24, &FONT_B, t, v ? C_HI : VC_INK2);
-        cv_text(104, 28, &FONT_XS, "ROW COL COARSE FINE", VC_INK2);
+        cv_text(46, 24, &FONT_B, t, v ? C_HI : VC_INK2);
+        cv_text(80, 28, &FONT_XS, vc_pin_name(v), v ? vc_pin_colour(v) : VC_INK2);
+        cv_text(124, 28, &FONT_XS, "ROW COL COARSE FINE", VC_INK2);
     } else if (show_msg) {
         cv_text(8, 14, &FONT_B, vc_msg, C_HI);
     } else {
@@ -566,7 +695,7 @@ void app_splash(void)                            /* het eerste scherm bij het op
     cv_rect(24, 2, 192, 1, VC_INK);
     cv_text((240 - text_w(&APP_BIG_FONT, "VCS 3")) / 2, 14, &APP_BIG_FONT, "VCS 3", VC_INK);
     cv_rect(24, 70, 192, 1, VC_INK);
-    cv_text((240 - text_w(&FONT_XS, "FM-1 EDITION")) / 2, 80, &FONT_XS, "FM-1 EDITION", VC_INK2);
+    cv_text((240 - text_w(&FONT_XS, "FM-1 EDITION  V" VC_VERSION)) / 2, 80, &FONT_XS, "FM-1 EDITION  V" VC_VERSION, VC_INK2);
     for (i = 0; i < 7; i++) {
         vc_disc(48 + i * 24, 108, 4, VC_RULE);
         vc_disc(48 + i * 24, 108, 3, pins[i]);
@@ -581,7 +710,7 @@ void app_frame(void)
 {
     uint32_t now = plat_ms();
     vc_input();
-    if (vc_redraw || now - vc_drawn_at >= 80u) {
+    if (vc_redraw || now - vc_drawn_at >= 66u) {
         vc_redraw = 0;
         vc_drawn_at = now;
         vc_draw();
