@@ -5,6 +5,6 @@ usb_product = "VCS 3 FM-1"
 ble = false
 tagline = "three oscillators with exponential FM"
 author = "DIY"
-description = "A monophonic synth with three oscillators, noise and exponential FM."
+description = "A monophonic synth with three oscillators, noise, exponential FM and a stereo ping-pong delay (FX)."
 tags = ["synth"]
 licence = "MPL-2.0"

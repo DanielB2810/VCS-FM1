@@ -1,11 +1,15 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /* VCS 3: drie oscillatoren, ruis, ringmodulator, trapezium-envelope, resonant filter, galm,
- * met een 7x7 matrix en exponentiele FM. Monofoon. Alles intern op 88,2 kHz (2x oversampling).
+ * met een 9x9 matrix en exponentiele FM. Monofoon. v1.4.0: joystick met ANGLE + TILT, en een aparte FX-pagina
+ * (knop FX) met een stereo ping-pong delay. Alles intern op 88,2 kHz (2x oversampling).
  * Alle namen beginnen met vc_ of VC_: de app wordt in een "unity build" met het platform samengevoegd. */
 #include "fastmath.h"
 
-#define VC_VERSION "1.1.0"
-#define VC_MAGIC 0x44523404u
+#define VC_VERSION "1.4.0"
+#define VC_MAGIC 0x44523406u
+#define VC_JOY_TILT_DEF 85                       /* standaard TILT: 85% van de baan (zoals v1.2.0) */
+#define VC_MAGIC_V12 0x44523405u                 /* instellingen van v1.2.x: worden bij het laden omgezet */
+#define VC_MAGIC_V11 0x44523404u                 /* instellingen van v1.1.x: idem */
 enum { VC_SIN, VC_TRI, VC_SAW, VC_SQR };
 enum { S_O1, S_O2, S_O3, S_NOI, S_RING, S_ENV, S_FLT, S_JX, S_JY, NSRC };            /* bronnen (rijen) */
 enum { D_O1, D_O2, D_O3, D_CUT, D_FIN, D_OUT, D_AMP, D_RNG, D_MTR, NDST };            /* bestemmingen (kolommen) */
@@ -18,7 +22,21 @@ static struct {
     int8_t m[NSRC][NDST];
     int16_t vern[3];                           /* de drie vernier-dials: 0..999 */
     int8_t octave, loop;
+    int16_t jang;                              /* joystick-hoek 0..359 (v1.2.0) */
+    int8_t jtilt;                              /* joystick-kanteling -100..+100 (v1.4.0) */
+    uint8_t fx_on;                             /* ping-pong delay aan/uit (v1.4.0) */
+    int8_t fx[4];                              /* delay: MIX 0..100, TIME 0..100, FDBK 0..90, TONE 0..100 */
+    uint8_t rsv[2];
 } vc_set;
+
+typedef struct {                               /* de indeling van v1.1.x / v1.2.x, alleen om oude patches in te lezen */
+    uint32_t magic;
+    int8_t v[7][4];
+    int8_t m[NSRC][NDST];
+    int16_t vern[3];
+    int8_t octave, loop;
+    int16_t jang;
+} vc_old_t;
 
 typedef struct { const char *name; int8_t lo, hi, def; } vc_par_t;
 static const vc_par_t VC_PAR[7][4] = {
@@ -28,7 +46,7 @@ static const vc_par_t VC_PAR[7][4] = {
     {{"COLOR", 0, 100, 60}, {"REVERB", 0, 100, 35},  {"DECAY", 0, 100, 60},  {"LEVEL", 0, 100, 70}},
     {{"CUTOFF", 0, 100, 40}, {"RESON", 0, 100, 92},  {"KEY", 0, 100, 50},    {"-", 0, 0, 0}},
     {{"ATTACK", 0, 100, 33}, {"ON", 0, 100, 33},     {"DECAY", 0, 100, 56},  {"OFF", 0, 100, 49}},
-    {{"X", -99, 99, 0},     {"Y", -99, 99, 0},       {"X RANGE", 0, 100, 100}, {"Y RANGE", 0, 100, 100}},
+    {{"ANGLE", 0, 0, 0},   {"-", 0, 0, 0},          {"-", 0, 0, 0},          {"-", 0, 0, 0}},
 };
 static const char *const VC_WAVE[4] = {"SIN", "TRI", "SAW", "SQR"};
 static const char *const VC_SRC[NSRC] = {"OSC1", "OSC2", "OSC3", "NOISE", "RING", "TRAP", "FILT", "JOY X", "JOY Y"};
@@ -72,6 +90,67 @@ static inline float vc_allp(float *b, int n, int *idx, float x)
     b[*idx] = x + d * 0.5f;
     if (++*idx >= n) *idx = 0;
     return y;
+}
+
+/* stereo ping-pong delay op het eindsignaal (44,1 kHz): 16-bit stereo ringbuffer, 2 x 66 kB.
+ * L-buffer krijgt het ingangssignaal + de teruggekoppelde R, R-buffer krijgt de teruggekoppelde L:
+ * de echo's springen dus links - rechts - links ... Tone = low-pass op de herhalingen. */
+#define VC_OUT_FS 44100.0f
+#define VC_DLY_N 33100                          /* > 750 ms (33075 samples) + interpolatie */
+static int16_t vc_dly_l[VC_DLY_N] PLAT_POOL, vc_dly_r[VC_DLY_N] PLAT_POOL;   /* 132 kB: in het .pool-geheugen, niet in .bss */
+static int vc_dly_w;
+static float vc_dly_t = 2646.0f, vc_fx_g, vc_fx_lpl, vc_fx_lpr;
+static struct { int on; float mix, dt, fb, a; } vc_fxp;
+
+static float vc_fx_ms(int k) { return 60.0f + 6.9f * (float)k; }        /* TIME 0..100 -> 60..750 ms */
+
+static void vc_fx_prepare(void)
+{
+    float t = (float)vc_set.fx[3] * 0.01f;
+    vc_fxp.on = vc_set.fx_on ? 1 : 0;
+    vc_fxp.mix = (float)vc_set.fx[0] * 0.01f;
+    vc_fxp.dt = vc_fx_ms(vc_set.fx[1]) * (VC_OUT_FS / 1000.0f);
+    vc_fxp.fb = (float)vc_set.fx[2] * 0.01f;
+    vc_fxp.a = 0.04f + 0.96f * t * t;           /* TONE 0: ca. 270 Hz, 65%: ca. 3 kHz, 100%: open */
+}
+
+static inline float vc_dread(const int16_t *b, float rp)
+{
+    int i0 = (int)rp, i1;
+    if (i0 >= VC_DLY_N) i0 -= VC_DLY_N;                                  /* rp kan na het afronden net op N uitkomen */
+    i1 = i0 + 1;
+    float f = rp - (float)i0, x0 = (float)b[i0];
+    if (i1 >= VC_DLY_N) i1 = 0;
+    return (x0 + f * ((float)b[i1] - x0)) * (1.0f / 32000.0f);
+}
+
+static inline void vc_fx_run(float y, float *ol, float *orr)
+{
+    float rp, dl, dr, wl, wr, wet, dry;
+    vc_dly_t += 0.0004f * (vc_fxp.dt - vc_dly_t);                       /* gladgestreken: geen klikken bij TIME */
+    vc_fx_g += 0.002f * ((vc_fxp.on ? 1.0f : 0.0f) - vc_fx_g);
+    if (!vc_fxp.on && vc_fx_g < 0.001f) {                                /* uit: bypass, de buffer loopt leeg */
+        vc_dly_l[vc_dly_w] = 0; vc_dly_r[vc_dly_w] = 0;
+        vc_fx_lpl = 0.0f; vc_fx_lpr = 0.0f;
+        if (++vc_dly_w >= VC_DLY_N) vc_dly_w = 0;
+        *ol = y; *orr = y;
+        return;
+    }
+    rp = (float)vc_dly_w - vc_dly_t;
+    if (rp < 0.0f) rp += (float)VC_DLY_N;
+    dl = vc_dread(vc_dly_l, rp);
+    dr = vc_dread(vc_dly_r, rp);
+    vc_fx_lpl += vc_fxp.a * (dl - vc_fx_lpl);
+    vc_fx_lpr += vc_fxp.a * (dr - vc_fx_lpr);
+    wl = (vc_fxp.on ? y : 0.0f) + vc_fxp.fb * vc_fx_lpr;                 /* R -> L */
+    wr = vc_fxp.fb * vc_fx_lpl;                                          /* L -> R */
+    vc_dly_l[vc_dly_w] = (int16_t)(fm_clampf(wl, -1.0f, 1.0f) * 32000.0f);
+    vc_dly_r[vc_dly_w] = (int16_t)(fm_clampf(wr, -1.0f, 1.0f) * 32000.0f);
+    if (++vc_dly_w >= VC_DLY_N) vc_dly_w = 0;
+    wet = vc_fxp.mix * vc_fx_g;
+    dry = y * (1.0f - 0.3f * wet);
+    *ol = dry + vc_fx_lpl * wet;
+    *orr = dry + vc_fx_lpr * wet;
 }
 
 static inline float vc_blep(float t, float dt)
@@ -154,9 +233,13 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
     d_inc = 1.0f / (vc_time_s(vc_set.v[PG_ENV][2]) * VC_FS);
     on_cnt = (uint32_t)(vc_time_s(vc_set.v[PG_ENV][1]) * VC_FS);
     off_cnt = (uint32_t)(vc_time_s(vc_set.v[PG_ENV][3]) * VC_FS);
-    jx_t = vc_set.v[PG_JOY][0] / 99.0f * vc_set.v[PG_JOY][2] / 100.0f;
-    jy_t = vc_set.v[PG_JOY][1] / 99.0f * vc_set.v[PG_JOY][3] / 100.0f;
+    {                                           /* joystick: hoek + kanteling -> JOY X (cosinus) en JOY Y (sinus) */
+        float ang = (float)vc_set.jang * 0.0174533f, tilt = (float)vc_set.jtilt * 0.01f;   /* -1 (achter) .. +1 (voor) */
+        jx_t = fm_cosf(ang) * tilt;
+        jy_t = fm_sinf(ang) * tilt;
+    }
     gate = vc_note >= 0 || vc_drone;
+    vc_fx_prepare();
     gain = (float)master_q12 / 4096.0f * 8000000.0f * vol;
 
     for (s = 0; s < NSRC; s++)                  /* RNG: de eerste twee pennen zijn de ingangen van de ringmodulator */
@@ -252,7 +335,12 @@ void app_render(int32_t *lr, uint32_t n, uint32_t master_q12)
                 vc_scope_i = (vc_scope_i + 1u) % VC_NSCOPE;
             }
             y = fm_clampf(y, -1.0f, 1.0f);
-            lr[2 * i] = lr[2 * i + 1] = (int32_t)(y * gain);
+            {                                   /* stereo ping-pong delay, na de galm */
+                float fl, fr;
+                vc_fx_run(y, &fl, &fr);
+                lr[2 * i] = (int32_t)(fm_clampf(fl, -1.0f, 1.0f) * gain);
+                lr[2 * i + 1] = (int32_t)(fm_clampf(fr, -1.0f, 1.0f) * gain);
+            }
         }
     }
     {                                           /* de naaldmeter: MTR-pennen, of anders de trapezium */
@@ -272,6 +360,11 @@ static void vc_defaults(void)
     int p, k;
     vc_set.magic = VC_MAGIC;
     vc_set.octave = 0;
+    vc_set.jang = 0;
+    vc_set.jtilt = VC_JOY_TILT_DEF;
+    vc_set.fx_on = 0;                          /* de VCS 3 start puur: delay uit */
+    vc_set.fx[0] = 35; vc_set.fx[1] = 45; vc_set.fx[2] = 50; vc_set.fx[3] = 65;
+    vc_set.rsv[0] = vc_set.rsv[1] = 0;
     vc_set.loop = 1;                           /* de standaardpatch pulseert zelf */
     vc_set.vern[0] = 500; vc_set.vern[1] = 500; vc_set.vern[2] = 802;   /* OSC 3 = LFO van ca. 9 Hz */
     for (p = 0; p < 7; p++)
@@ -292,12 +385,33 @@ static void vc_defaults(void)
 
 void app_init(void)
 {
-    if (plat_store_load(OBJ_SETTINGS, &vc_set, sizeof vc_set) != (int)sizeof vc_set || vc_set.magic != VC_MAGIC)
+    static vc_old_t old;
+    if (plat_store_load(OBJ_SETTINGS, &vc_set, sizeof vc_set) == (int)sizeof vc_set && vc_set.magic == VC_MAGIC) {
+        /* een v1.4.x-patch: klaar */
+    } else if (plat_store_load(OBJ_SETTINGS, &old, sizeof old) == (int)sizeof old &&
+               (old.magic == VC_MAGIC_V12 || old.magic == VC_MAGIC_V11)) {   /* een oude patch: alles blijft, de rest krijgt de standaard */
+        int p, k;
         vc_defaults();
+        for (p = 0; p < 7; p++) for (k = 0; k < 4; k++) vc_set.v[p][k] = old.v[p][k];
+        for (p = 0; p < NSRC; p++) for (k = 0; k < NDST; k++) vc_set.m[p][k] = old.m[p][k];
+        for (k = 0; k < 3; k++) vc_set.vern[k] = old.vern[k];
+        vc_set.octave = old.octave;
+        vc_set.loop = old.loop;
+        vc_set.jang = old.magic == VC_MAGIC_V12 ? old.jang : 0;
+    } else {
+        vc_defaults();
+    }
+    if (vc_set.jang < 0 || vc_set.jang > 359) vc_set.jang = 0;
+    if (vc_set.jtilt < -100 || vc_set.jtilt > 100) vc_set.jtilt = VC_JOY_TILT_DEF;
+    vc_set.fx_on = vc_set.fx_on ? 1u : 0u;
+    if (vc_set.fx[0] < 0 || vc_set.fx[0] > 100) vc_set.fx[0] = 35;
+    if (vc_set.fx[1] < 0 || vc_set.fx[1] > 100) vc_set.fx[1] = 45;
+    if (vc_set.fx[2] < 0 || vc_set.fx[2] > 90) vc_set.fx[2] = 50;
+    if (vc_set.fx[3] < 0 || vc_set.fx[3] > 100) vc_set.fx[3] = 65;
 }
 
 /* ------------------------------------------------------------------- scherm --- */
-static int vc_page, vc_row, vc_col, vc_redraw = 1;
+static int vc_page, vc_row, vc_col, vc_redraw = 1, vc_fxpage;     /* vc_fxpage: het aparte FX-scherm is open */
 static uint32_t vc_old_keys, vc_old_btn, vc_msg_until, vc_drawn_at;
 static const char *vc_msg = "";
 
@@ -307,6 +421,23 @@ void app_say(const char *a, const char *b)
     vc_msg = a;
     vc_msg_until = plat_ms() + 1200u;
     vc_redraw = 1;
+}
+
+/* ANGLE: 1 tik = 5 graden (precies), 2 tikken kort na elkaar = 12 graden per tik, 3 of meer = 24 graden per tik.
+ * "Kort na elkaar" = binnen 140 ms; een andere draairichting of een pauze begint opnieuw bij 5 graden. */
+static uint32_t vc_ang_t;
+static int vc_ang_n, vc_ang_dir;
+static void vc_turn_angle(int32_t e)
+{
+    uint32_t now = plat_ms();
+    int dir = e > 0 ? 1 : -1, n = e > 0 ? (int)e : (int)-e, tot, deg;
+    if (dir != vc_ang_dir || now - vc_ang_t > 140u) vc_ang_n = 0;
+    vc_ang_dir = dir;
+    vc_ang_t = now;
+    tot = vc_ang_n + n;
+    vc_ang_n = tot > 1000 ? 1000 : tot;
+    deg = tot == 1 ? 5 : (tot == 2 ? 12 : 24);
+    vc_set.jang = (int16_t)(((vc_set.jang + dir * n * deg) % 360 + 360) % 360);
 }
 
 static void vc_input(void)
@@ -329,13 +460,27 @@ static void vc_input(void)
     if (down & (1u << B_OCTUP)) { vc_note = -1; vc_set.octave = (int8_t)clamp(vc_set.octave + 1, -2, 2); vc_redraw = 1; }
     if (down & (1u << B_PLAY)) { vc_drone = !vc_drone; app_say(vc_drone ? "DRONE ON" : "DRONE OFF", ""); }
     if (down & (1u << B_ENV)) { vc_set.loop = !vc_set.loop; vc_stage = 0; app_say(vc_set.loop ? "TRAP LOOP" : "TRAP KEY", ""); }
+    if (down & (1u << B_FX)) {                  /* FX: delay aan + FX-scherm open; nogmaals: delay uit + terug naar de VCS 3 */
+        vc_set.fx_on = vc_set.fx_on ? 0u : 1u;
+        vc_fxpage = vc_set.fx_on ? 1 : 0;
+        if (!vc_set.fx_on) app_say("DELAY OFF", "");
+        vc_redraw = 1;
+    }
     if (down & (1u << B_SAVE))
         app_say(plat_store_save(OBJ_SETTINGS, &vc_set, sizeof vc_set) == 0 ? "SAVED" : "ERROR", "");
-    if ((e = plat_enc(EN_SELECT)) != 0) {
+    if ((e = plat_enc(EN_SELECT)) != 0) {       /* terugbladeren naar de VCS 3: de delay blijft gewoon aan */
+        vc_fxpage = 0;
         vc_page = (int)clamp(vc_page + e, 0, NPAGE - 1);
         vc_redraw = 1;
     }
-    if (vc_page == PG_MTX) {                   /* K1 rij, K2 kolom, K3 niveau (grof), K4 niveau (fijn) */
+    if (vc_fxpage) {                           /* FX-scherm: K1 MIX, K2 TIME, K3 FDBK, K4 TONE */
+        for (k = 0; k < 4; k++)
+            if ((e = plat_enc(EN_K1 + (int)k)) != 0) {
+                int32_t st = (e > 1 || e < -1) ? e * 3 : e;
+                vc_set.fx[k] = (int8_t)clamp(vc_set.fx[k] + st, 0, k == 2 ? 90 : 100);
+                vc_redraw = 1;
+            }
+    } else if (vc_page == PG_MTX) {            /* K1 rij, K2 kolom, K3 niveau (grof), K4 niveau (fijn) */
         int8_t *pt;
         if ((e = plat_enc(EN_K1)) != 0) { vc_row = (int)clamp(vc_row + e, 0, NSRC - 1); vc_redraw = 1; }
         if ((e = plat_enc(EN_K2)) != 0) { vc_col = (int)clamp(vc_col + e, 0, NDST - 1); vc_redraw = 1; }
@@ -348,7 +493,17 @@ static void vc_input(void)
             vc_set.vern[vc_page] = (int16_t)clamp(vc_set.vern[vc_page] + st, 0, 999);
             vc_redraw = 1;
         }
-        for (k = (vc_page <= PG_O3 ? 1u : 0u); k < 4; k++) {
+        if (vc_page == PG_JOY && (e = plat_enc(EN_K1)) != 0) {      /* K1 ANGLE: eindeloos rond, de stap hangt af van hoe snel je draait */
+            vc_turn_angle(e);
+            vc_redraw = 1;
+        }
+        if (vc_page == PG_JOY && (e = plat_enc(EN_K2)) != 0) {      /* K2 TILT: -100 (achter) .. 0 (midden) .. +100 (voor), onafhankelijk van K1 */
+            int32_t st = (e > 1 || e < -1) ? e * 4 : e, old = vc_set.jtilt, nv = clamp(old + st, -100, 100);
+            if ((old < 0 && nv > 0) || (old > 0 && nv < 0)) nv = 0;   /* het midden (0) is altijd te vinden */
+            vc_set.jtilt = (int8_t)nv;
+            vc_redraw = 1;
+        }
+        for (k = (vc_page <= PG_O3 ? 1u : 0u); vc_page != PG_JOY && k < 4; k++) {     /* op de JOYSTICK-pagina doen K3 en K4 niets */
             const vc_par_t *p = &VC_PAR[vc_page][k];
             if ((e = plat_enc(EN_K1 + (int)k)) != 0) {
                 vc_set.v[vc_page][k] = (int8_t)clamp(vc_set.v[vc_page][k] + e, p->lo, p->hi);
@@ -360,7 +515,7 @@ static void vc_input(void)
     vc_old_keys = keys;
     vc_old_btn = btn;
     plat_glow(1);
-    plat_leds(btn | (vc_drone ? 1u << B_PLAY : 0u) | (vc_set.loop ? 1u << B_ENV : 0u), keys);
+    plat_leds(btn | (vc_drone ? 1u << B_PLAY : 0u) | (vc_set.loop ? 1u << B_ENV : 0u) | (vc_set.fx_on ? 1u << B_FX : 0u), keys);
 }
 
 static void vc_num(int32_t v, char *b)
@@ -482,16 +637,48 @@ static void vc_window_env(void)                  /* dezelfde plek: de trapezium 
     }
 }
 
-static void vc_window_joy(void)                  /* het veld waarin de joystick zich beweegt */
+/* de joystick-unit van de VCS 3, van boven gezien: montageplaat met vier schroefjes, ronde zwarte kuip met
+ * metalen rand en een kruis, een zilveren pook vanuit het draaipunt en een zwarte bol met glansstip */
+static void vc_joystick_unit(int ox, int oy)
 {
-    int px = 120 + (int)(vc_jx * 105.0f), py = 123 - (int)(vc_jy * 18.0f);
-    cv_rect(8, 102, 224, 42, VC_RULE);
-    cv_rect(9, 103, 222, 40, RGB(6, 14, 10));
-    cv_rect(10, 123, 220, 1, RGB(20, 44, 28));
-    cv_rect(120, 104, 1, 38, RGB(20, 44, 28));
-    vc_disc(px, py, 5, RGB(10, 10, 12));
-    vc_disc(px, py, 4, RGB(240, 240, 235));
-    vc_disc(px - 1, py - 1, 1, RGB(160, 160, 155));
+    int cx = ox + 65, cy = oy + 65, i, rmax = 38, len, sg;
+    float a = (float)vc_set.jang * 0.0174533f, thr = (float)vc_set.jtilt * 0.01f, dx = fm_cosf(a), dy = -fm_sinf(a);
+    int px, py;
+    cv_rect(ox, oy, 130, 130, RGB(88, 88, 94));                      /* montageplaat */
+    cv_rect(ox + 1, oy + 1, 128, 128, RGB(50, 50, 54));
+    for (i = 0; i < 4; i++) {                                        /* vier hoekschroefjes */
+        int sx = ox + (i & 1 ? 120 : 10), sy = oy + (i & 2 ? 120 : 10);
+        vc_disc(sx, sy, 4, RGB(110, 110, 116));
+        vc_disc(sx, sy, 3, RGB(176, 178, 184));
+        cv_line(sx - 2, sy + (i & 1 ? 1 : -1), sx + 2, sy + (i & 1 ? -1 : 1), RGB(70, 70, 76));
+    }
+    vc_disc(cx, cy, 53, RGB(190, 192, 198));                         /* metalen rand */
+    vc_disc(cx, cy, 51, RGB(120, 122, 128));
+    vc_disc(cx, cy, 49, RGB(6, 6, 8));                               /* de kuip */
+    vc_disc(cx, cy, 25, RGB(36, 36, 40));                            /* ring op halve uitslag */
+    vc_disc(cx, cy, 24, RGB(6, 6, 8));
+    cv_line(cx - 46, cy, cx + 46, cy, RGB(74, 74, 80));              /* X-as */
+    cv_line(cx, cy - 46, cx, cy + 46, RGB(74, 74, 80));              /* Y-as */
+    len = (int)(thr * (float)rmax);                                  /* met teken: negatief = achterover */
+    px = cx + (int)(dx * (float)len); py = cy + (int)(dy * (float)len);
+    sg = len < 0 ? -1 : 1;
+    for (i = 0; i <= len * sg; i++) {                                /* de pook: schaduw, zilver, hooglicht */
+        int qx = cx + (int)(dx * (float)(i * sg)), qy = cy + (int)(dy * (float)(i * sg));
+        vc_disc(qx + 3, qy + 3, 2, RGB(2, 2, 4));
+    }
+    for (i = 0; i <= len * sg; i++) {
+        int qx = cx + (int)(dx * (float)(i * sg)), qy = cy + (int)(dy * (float)(i * sg));
+        vc_disc(qx, qy, 2, RGB(196, 199, 206));
+        cv_rect(qx - 1, qy - 1, 1, 1, RGB(246, 247, 250));
+    }
+    vc_disc(cx, cy, 5, RGB(96, 96, 102));                            /* draaipunt */
+    vc_disc(cx, cy, 3, RGB(200, 202, 208));
+    vc_disc(px + 3, py + 3, 9, RGB(2, 2, 4));                        /* de bol: schaduw, metalen rand, zwart lichaam, glansstip */
+    vc_disc(px, py, 9, RGB(110, 112, 120));
+    vc_disc(px, py, 8, RGB(34, 34, 38));
+    vc_disc(px + 1, py + 1, 6, RGB(16, 16, 19));
+    vc_disc(px - 3, py - 3, 2, VC_WHITE);
+    cv_rect(px - 1, py - 5, 3, 1, RGB(150, 152, 160));
 }
 
 static uint16_t vc_pin_colour(int v)
@@ -595,11 +782,102 @@ static void vc_draw_matrix(void)
     cv_rect(x, y, 1, VC_RH, VC_INK); cv_rect(x + VC_CW - 1, y, 1, VC_RH, VC_INK);
 }
 
+/* ---- het aparte FX-scherm: modern, donkerblauw met cyaan en amber (los van het VCS 3-paneel) ---- */
+#define FX_BG RGB(8, 14, 26)
+#define FX_PANEL RGB(18, 28, 44)
+#define FX_RULE RGB(44, 62, 88)
+#define FX_CYAN RGB(40, 220, 240)
+#define FX_AMBER RGB(255, 176, 32)
+#define FX_DIM RGB(110, 132, 160)
+#define FX_TXT RGB(214, 228, 242)
+
+static void vc_fx_arc(int cx, int cy, int r, float t, uint16_t c)
+{
+    int i;
+    for (i = 0; i <= 36; i++) {
+        float f = (float)i / 36.0f, a = (-135.0f + 270.0f * f) * 0.0174533f;
+        int x = cx + (int)(fm_sinf(a) * (float)r), y = cy - (int)(fm_cosf(a) * (float)r), on = f <= t + 0.0001f;
+        vc_disc(x, y, on ? 2 : 1, on ? c : FX_RULE);
+    }
+}
+
+static float vc_fx_pos(uint32_t ms, uint32_t T)     /* 0 = links, 1 = rechts: de bal stuitert elke TIME heen of terug */
+{
+    float p = (float)(ms % (2u * T)) / (float)T;
+    return p <= 1.0f ? p : 2.0f - p;
+}
+
+static void vc_draw_fx(void)
+{
+    static const char *const NM[4] = {"MIX", "TIME", "FDBK", "TONE"};
+    static const char *const TITLE = "STEREO PING-PONG DELAY";
+    int k, j, show_msg = plat_ms() < vc_msg_until;
+    uint32_t now = plat_ms(), T = (uint32_t)vc_fx_ms(vc_set.fx[1]);
+    char t[24], n[8];
+
+    cv_begin(240, 48, FX_BG);                                       /* kop */
+    cv_rect(0, 0, 240, 3, FX_CYAN);
+    cv_text(8, 9, &FONT_XS, "FX", FX_CYAN);
+    cv_text(232 - text_w(&FONT_XS, vc_set.fx_on ? "ON" : "BYPASS"), 9, &FONT_XS, vc_set.fx_on ? "ON" : "BYPASS", vc_set.fx_on ? FX_AMBER : FX_DIM);
+    if (text_w(&FONT_B, TITLE) <= 224) cv_text(8, 22, &FONT_B, TITLE, FX_TXT);
+    else cv_text(8, 24, &FONT_XS, TITLE, FX_TXT);
+    cv_rect(8, 44, 224, 1, FX_RULE);
+    cv_blit(0, 0);
+
+    cv_begin(240, 144, FX_BG);                                      /* midden: ping-pong indicator + 4 regelaars */
+    cv_rect(6, 2, 228, 48, FX_RULE);
+    cv_rect(7, 3, 226, 46, FX_PANEL);
+    cv_text(12, 20, &FONT_XS, "L", FX_CYAN);
+    cv_text(224, 20, &FONT_XS, "R", FX_CYAN);
+    cv_rect(30, 26, 180, 1, FX_RULE);
+    {
+        float p0 = vc_fx_pos(now, T);
+        vc_disc(30, 26, 4, p0 < 0.08f ? FX_CYAN : FX_RULE);
+        vc_disc(210, 26, 4, p0 > 0.92f ? FX_CYAN : FX_RULE);
+        for (j = 2; j >= 0; j--) {                                   /* de bal met een staartje van echo's */
+            float p = vc_fx_pos(now - (uint32_t)j * 45u, T);
+            int x = 30 + (int)(180.0f * p), lv = j == 0 ? 255 : (j == 1 ? 120 : 60);
+            vc_disc(x, 26, j == 0 ? 6 : 5, RGB(lv, lv * 176 / 255, lv * 32 / 255));
+        }
+    }
+    cv_text(12, 38, &FONT_XS, "ECHO", FX_DIM);
+    vc_num((int32_t)T, n);
+    t[0] = 0; vc_cat(t, n); vc_cat(t, " MS");
+    cv_text(228 - text_w(&FONT_XS, t), 38, &FONT_XS, t, FX_DIM);
+    for (k = 0; k < 4; k++) {
+        int cx = 30 + k * 60, cy = 92, hi = k == 2 ? 90 : 100;
+        float tt = (float)vc_set.fx[k] / (float)hi, a = (-135.0f + 270.0f * tt) * 0.0174533f;
+        cv_text(cx - text_w(&FONT_XS, NM[k]) / 2, 58, &FONT_XS, NM[k], FX_DIM);
+        vc_fx_arc(cx, cy, 21, tt, FX_CYAN);
+        vc_disc(cx, cy, 14, FX_PANEL);
+        cv_line(cx + (int)(fm_sinf(a) * 5.0f), cy - (int)(fm_cosf(a) * 5.0f), cx + (int)(fm_sinf(a) * 13.0f), cy - (int)(fm_cosf(a) * 13.0f), FX_TXT);
+        t[0] = 0;
+        if (k == 1) { vc_num((int32_t)vc_fx_ms(vc_set.fx[1]), n); vc_cat(t, n); vc_cat(t, "MS"); }
+        else { vc_num(vc_set.fx[k], n); vc_cat(t, n); vc_cat(t, "%"); }
+        cv_text(cx - text_w(&FONT_B, t) / 2, 120, &FONT_B, t, FX_AMBER);
+    }
+    cv_blit(0, 48);
+
+    cv_begin(240, 48, FX_BG);                                       /* voet */
+    cv_rect(8, 0, 224, 1, FX_RULE);
+    if (show_msg) {
+        cv_text(8, 14, &FONT_B, vc_msg, FX_AMBER);
+    } else {
+        vc_disc(14, 16, 5, FX_RULE);
+        vc_disc(14, 16, 4, vc_set.fx_on ? FX_CYAN : FX_PANEL);
+        cv_text(26, 12, &FONT_XS, vc_set.fx_on ? "DELAY ON" : "DELAY OFF", FX_TXT);
+        cv_text(8, 30, &FONT_XS, "FX: BYPASS    SELECT: VCS 3", FX_DIM);
+    }
+    cv_blit(0, 192);
+}
+
 static void vc_draw(void)
 {
     int k, show_msg = plat_ms() < vc_msg_until;
     char t[24];
     static const char *const NAME[NPAGE] = {"OSCILLATOR 1", "OSCILLATOR 2", "OSCILLATOR 3", "OUTPUT", "FILTER", "TRAPEZOID", "JOYSTICK", "MATRIX"};
+
+    if (vc_fxpage) { vc_draw_fx(); return; }
 
     /* kop: opdruk, titel, envelope-led, paginapuntjes */
     cv_begin(240, 48, VC_PANEL);
@@ -619,6 +897,28 @@ static void vc_draw(void)
     cv_begin(240, 144, VC_PANEL);
     if (vc_page == PG_MTX) {
         vc_draw_matrix();
+    } else if (vc_page == PG_JOY) {
+        int w, tl = vc_set.jtilt;
+        vc_joystick_unit(4, 7);
+        cv_text(146, 14, &FONT_XS, "K1 ANG", VC_INK2);               /* rechts, onder elkaar: K1 = hoek, K2 = kanteling */
+        vc_num(vc_set.jang, t);
+        w = text_w(&FONT_B, t);
+        cv_text(222 - w, 24, &FONT_B, t, C_HI);
+        vc_disc(227, 27, 3, C_HI);                          /* het graden-teken */
+        vc_disc(227, 27, 1, VC_PANEL);
+        cv_text(146, 48, &FONT_XS, "K2 TILT", VC_INK2);
+        t[0] = 0;
+        if (tl > 0) vc_cat(t, "+");
+        { char n[8]; vc_num(tl, n); vc_cat(t, n); }
+        vc_cat(t, "%");
+        cv_text(232 - text_w(&FONT_B, t), 58, &FONT_B, t, C_HI);
+        cv_rect(146, 86, 86, 5, VC_RULE);                   /* kantelbalk: midden = neutraal */
+        cv_rect(147, 87, 84, 3, RGB(6, 6, 8));
+        if (tl > 0) cv_rect(189, 87, tl * 42 / 100, 3, C_HI);
+        else if (tl < 0) cv_rect(189 + tl * 42 / 100, 87, -tl * 42 / 100, 3, C_HI);
+        cv_rect(188, 83, 1, 11, VC_INK2);
+        cv_text(146, 98, &FONT_XS, "BACK", VC_INK2);
+        cv_text(232 - text_w(&FONT_XS, "FWD"), 98, &FONT_XS, "FWD", VC_INK2);
     } else if (vc_page <= PG_O3) {
         cv_text(64 - text_w(&FONT_XS, "FREQ") / 2, 0, &FONT_XS, "FREQ", VC_INK);
         vc_vernier(64, 58, vc_set.vern[vc_page]);
@@ -649,7 +949,6 @@ static void vc_draw(void)
         }
         if (vc_page == PG_FLT) vc_meter_draw();
         if (vc_page == PG_ENV) vc_window_env();
-        else if (vc_page == PG_JOY) vc_window_joy();
         else vc_window_scope();
     }
     cv_blit(0, 48);
