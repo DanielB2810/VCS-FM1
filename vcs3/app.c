@@ -1,12 +1,13 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /* VCS 3: drie oscillatoren, ruis, ringmodulator, trapezium-envelope, resonant filter, galm,
  * met een 9x9 matrix en exponentiele FM. Monofoon. v1.4.0: joystick met ANGLE + TILT, en een aparte FX-pagina
- * (knop FX) met een stereo ping-pong delay. Alles intern op 88,2 kHz (2x oversampling).
+ * (knop FX) met een stereo ping-pong delay. v1.5.0: snellere vernier-knoppen en een nieuwe standaardpatch
+ * (droge houten ratel). Alles intern op 88,2 kHz (2x oversampling).
  * Alle namen beginnen met vc_ of VC_: de app wordt in een "unity build" met het platform samengevoegd. */
 #include "fastmath.h"
 
-#define VC_VERSION "1.4.0"
-#define VC_MAGIC 0x44523406u
+#define VC_VERSION "1.5.0"
+#define VC_MAGIC 0x44523407u
 #define VC_JOY_TILT_DEF 85                       /* standaard TILT: 85% van de baan (zoals v1.2.0) */
 #define VC_MAGIC_V12 0x44523405u                 /* instellingen van v1.2.x: worden bij het laden omgezet */
 #define VC_MAGIC_V11 0x44523404u                 /* instellingen van v1.1.x: idem */
@@ -40,12 +41,12 @@ typedef struct {                               /* de indeling van v1.1.x / v1.2.
 
 typedef struct { const char *name; int8_t lo, hi, def; } vc_par_t;
 static const vc_par_t VC_PAR[7][4] = {
-    {{"FREQ", 0, 0, 0},     {"SHAPE", 0, 3, VC_SAW}, {"FINE", -99, 99, 0}, {"KEY", 0, 1, 1}},
+    {{"FREQ", 0, 0, 0},     {"SHAPE", 0, 3, VC_TRI}, {"FINE", -99, 99, 0}, {"KEY", 0, 1, 1}},
     {{"FREQ", 0, 0, 0},     {"SHAPE", 0, 3, VC_SQR}, {"FINE", -99, 99, 7}, {"KEY", 0, 1, 1}},
     {{"FREQ", 0, 0, 0},     {"SHAPE", 0, 3, VC_SIN}, {"FINE", -99, 99, 0}, {"LFO", 0, 1, 1}},
-    {{"COLOR", 0, 100, 60}, {"REVERB", 0, 100, 35},  {"DECAY", 0, 100, 60},  {"LEVEL", 0, 100, 70}},
-    {{"CUTOFF", 0, 100, 40}, {"RESON", 0, 100, 92},  {"KEY", 0, 100, 50},    {"-", 0, 0, 0}},
-    {{"ATTACK", 0, 100, 33}, {"ON", 0, 100, 33},     {"DECAY", 0, 100, 56},  {"OFF", 0, 100, 49}},
+    {{"COLOR", 0, 100, 70}, {"REVERB", 0, 100, 8},   {"DECAY", 0, 100, 25}, {"LEVEL", 0, 100, 80}},
+    {{"CUTOFF", 0, 100, 52}, {"RESON", 0, 100, 88},  {"KEY", 0, 100, 50},   {"-", 0, 0, 0}},
+    {{"ATTACK", 0, 100, 0}, {"ON", 0, 100, 0},       {"DECAY", 0, 100, 10},  {"OFF", 0, 100, 50}},
     {{"ANGLE", 0, 0, 0},   {"-", 0, 0, 0},          {"-", 0, 0, 0},          {"-", 0, 0, 0}},
 };
 static const char *const VC_WAVE[4] = {"SIN", "TRI", "SAW", "SQR"};
@@ -365,29 +366,31 @@ static void vc_defaults(void)
     vc_set.fx_on = 0;                          /* de VCS 3 start puur: delay uit */
     vc_set.fx[0] = 35; vc_set.fx[1] = 45; vc_set.fx[2] = 50; vc_set.fx[3] = 65;
     vc_set.rsv[0] = vc_set.rsv[1] = 0;
-    vc_set.loop = 1;                           /* de standaardpatch pulseert zelf */
-    vc_set.vern[0] = 500; vc_set.vern[1] = 500; vc_set.vern[2] = 802;   /* OSC 3 = LFO van ca. 9 Hz */
+    vc_set.loop = 1;                           /* de standaardpatch herhaalt zichzelf: een ratel */
+    vc_set.vern[0] = 625; vc_set.vern[1] = 500; vc_set.vern[2] = 802;   /* OSC 1 = +12 halve tonen (houten "tok"), OSC 3 = LFO van ca. 9 Hz */
     for (p = 0; p < 7; p++)
         for (k = 0; k < 4; k++)
             vc_set.v[p][k] = VC_PAR[p][k].def;
     for (p = 0; p < NSRC; p++)
         for (k = 0; k < NDST; k++)
             vc_set.m[p][k] = 0;
-    vc_set.m[S_O1][D_FIN] = 80;                /* sci-fi pulse: osc 1 + ruis naar het filter ... */
-    vc_set.m[S_NOI][D_FIN] = 25;
-    vc_set.m[S_FLT][D_OUT] = 99;
-    vc_set.m[S_ENV][D_AMP] = 75;               /* ... de trapezium (ca. 5 Hz, in lus) opent en sluit het geluid ... */
-    vc_set.m[S_ENV][D_CUT] = 55;               /* ... en veegt het filter open */
-    vc_set.m[S_O3][D_CUT] = 40;                /* osc 3 als tweede LFO (ca. 9 Hz) op het filter */
-    vc_set.m[S_ENV][D_O1] = 18;                /* en op de toonhoogte van osc 1 */
-    vc_set.m[S_O3][D_O1] = 22;
+    /* droge houten ratel (v1.5.0): de trapezium staat in lus met 2 ms attack, 2 ms on, 4 ms decay en
+     * ca. 64 ms off (ca. 14 klikken per seconde, met stilte ertussen). Elke klik is een kort stootje
+     * ruis plus een beetje oscillator door het resonante filter, dat bij elke klik even opengaat. */
+    vc_set.m[S_NOI][D_FIN] = 99;               /* korte stootjes ruis naar het filter ... */
+    vc_set.m[S_O1][D_FIN] = 30;                /* ... plus een houten "tok" van osc 1 ... */
+    vc_set.m[S_FLT][D_OUT] = 99;               /* ... het filter naar de uitgang ... */
+    vc_set.m[S_NOI][D_OUT] = 15;               /* ... met een beetje droge ruis voor de scherpe rand van de klik ... */
+    vc_set.m[S_ENV][D_AMP] = 99;               /* ... de trapezium knipt alles aan en uit (volledige stilte tussen de klikken) ... */
+    vc_set.m[S_ENV][D_CUT] = 38;               /* ... en veegt bij elke klik het filter even open en weer dicht ... */
+    vc_set.m[S_O3][D_CUT] = 8;                 /* ... en osc 3 (ca. 9 Hz) laat elke klik net iets anders klinken */
 }
 
 void app_init(void)
 {
     static vc_old_t old;
     if (plat_store_load(OBJ_SETTINGS, &vc_set, sizeof vc_set) == (int)sizeof vc_set && vc_set.magic == VC_MAGIC) {
-        /* een v1.4.x-patch: klaar */
+        /* een v1.5.x-patch: klaar */
     } else if (plat_store_load(OBJ_SETTINGS, &old, sizeof old) == (int)sizeof old &&
                (old.magic == VC_MAGIC_V12 || old.magic == VC_MAGIC_V11)) {   /* een oude patch: alles blijft, de rest krijgt de standaard */
         int p, k;
@@ -399,7 +402,7 @@ void app_init(void)
         vc_set.loop = old.loop;
         vc_set.jang = old.magic == VC_MAGIC_V12 ? old.jang : 0;
     } else {
-        vc_defaults();
+        vc_defaults();                         /* ook een opgeslagen v1.4.x-patch: die wordt bewust niet geladen */
     }
     if (vc_set.jang < 0 || vc_set.jang > 359) vc_set.jang = 0;
     if (vc_set.jtilt < -100 || vc_set.jtilt > 100) vc_set.jtilt = VC_JOY_TILT_DEF;
@@ -440,6 +443,10 @@ static void vc_turn_angle(int32_t e)
     vc_set.jang = (int16_t)(((vc_set.jang + dir * n * deg) % 360 + 360) % 360);
 }
 
+/* vernier (v1.5.0): 2,5x gevoeliger dan v1.4.0. 1 tik = 2,5 stap (via een rest in halve stappen, zodat het
+ * gemiddeld precies klopt), snel draaien = 10 stappen per tik. Het hele bereik (0..999) is dus ca. 400 tikken. */
+static int32_t vc_vern_acc;
+
 static void vc_input(void)
 {
     uint32_t keys = plat_keys(), btn = plat_buttons(), down = btn & ~vc_old_btn, k;
@@ -470,6 +477,7 @@ static void vc_input(void)
         app_say(plat_store_save(OBJ_SETTINGS, &vc_set, sizeof vc_set) == 0 ? "SAVED" : "ERROR", "");
     if ((e = plat_enc(EN_SELECT)) != 0) {       /* terugbladeren naar de VCS 3: de delay blijft gewoon aan */
         vc_fxpage = 0;
+        vc_vern_acc = 0;
         vc_page = (int)clamp(vc_page + e, 0, NPAGE - 1);
         vc_redraw = 1;
     }
@@ -488,8 +496,11 @@ static void vc_input(void)
         if ((e = plat_enc(EN_K3)) != 0) { *pt = (int8_t)clamp(*pt + 5 * e, -99, 99); vc_redraw = 1; }
         if ((e = plat_enc(EN_K4)) != 0) { *pt = (int8_t)clamp(*pt + e, -99, 99); vc_redraw = 1; }
     } else {
-        if (vc_page <= PG_O3 && (e = plat_enc(EN_K1)) != 0) {      /* de vernier: fijne stappen, snel draaien = grover */
-            int32_t st = (e > 1 || e < -1) ? e * 4 : e;
+        if (vc_page <= PG_O3 && (e = plat_enc(EN_K1)) != 0) {      /* de vernier: 2,5x sneller dan v1.4.0, snel draaien = nog grover */
+            int32_t half = (e > 1 || e < -1) ? e * 20 : e * 5, st;   /* in halve stappen: 5 = 2,5 stap per tik */
+            vc_vern_acc += half;
+            st = vc_vern_acc / 2;
+            vc_vern_acc -= st * 2;
             vc_set.vern[vc_page] = (int16_t)clamp(vc_set.vern[vc_page] + st, 0, 999);
             vc_redraw = 1;
         }
