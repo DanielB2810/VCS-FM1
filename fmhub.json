@@ -1,5 +1,5 @@
 {
-    "what": "[LIMITED 2-WEEK RELEASE - UNTIL DEC 31, 2026] VCS3-inspired synthesizer firmware for the M-WAVE FM-1 featuring a modulation matrix and virtual joystick control. Compatible with both Puya and UC25HQ80 flash chips.",
+    "what": "[FINAL RELEASE v1.5.1] VCS3-inspired synthesizer firmware for the M-WAVE FM-1 featuring a modulation matrix and virtual joystick control. Compatible with both Puya and UC25HQ80 flash chips.",
 
   "author": "DanielB",
   "kinds": ["synth"],
