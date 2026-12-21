@@ -2,12 +2,14 @@
 /* VCS 3: drie oscillatoren, ruis, ringmodulator, trapezium-envelope, resonant filter, galm,
  * met een 9x9 matrix en exponentiele FM. Monofoon. v1.4.0: joystick met ANGLE + TILT, en een aparte FX-pagina
  * (knop FX) met een stereo ping-pong delay. v1.5.0: snellere vernier-knoppen en een nieuwe standaardpatch
- * (droge houten ratel). Alles intern op 88,2 kHz (2x oversampling).
+ * (droge houten ratel). v1.5.1: nieuwe standaardpatch in de stijl van Jean-Michel Jarre (Oxygene): zuiver, zwevend,
+ * zonder ruis, met een ruime stereo ping-pong delay. Alles intern op 88,2 kHz (2x oversampling).
  * Alle namen beginnen met vc_ of VC_: de app wordt in een "unity build" met het platform samengevoegd. */
 #include "fastmath.h"
 
-#define VC_VERSION "1.5.0"
-#define VC_MAGIC 0x44523407u
+#define VC_VERSION "1.5.1"
+#define VC_MAGIC 0x44523408u
+#define VC_MAGIC_V15 0x44523407u                 /* v1.5.0: de standaardpatch is nieuw, dus die opslag wordt niet meer geladen */
 #define VC_JOY_TILT_DEF 85                       /* standaard TILT: 85% van de baan (zoals v1.2.0) */
 #define VC_MAGIC_V12 0x44523405u                 /* instellingen van v1.2.x: worden bij het laden omgezet */
 #define VC_MAGIC_V11 0x44523404u                 /* instellingen van v1.1.x: idem */
@@ -42,11 +44,11 @@ typedef struct {                               /* de indeling van v1.1.x / v1.2.
 typedef struct { const char *name; int8_t lo, hi, def; } vc_par_t;
 static const vc_par_t VC_PAR[7][4] = {
     {{"FREQ", 0, 0, 0},     {"SHAPE", 0, 3, VC_TRI}, {"FINE", -99, 99, 0}, {"KEY", 0, 1, 1}},
-    {{"FREQ", 0, 0, 0},     {"SHAPE", 0, 3, VC_SQR}, {"FINE", -99, 99, 7}, {"KEY", 0, 1, 1}},
+    {{"FREQ", 0, 0, 0},     {"SHAPE", 0, 3, VC_SAW}, {"FINE", -99, 99, 6}, {"KEY", 0, 1, 1}},
     {{"FREQ", 0, 0, 0},     {"SHAPE", 0, 3, VC_SIN}, {"FINE", -99, 99, 0}, {"LFO", 0, 1, 1}},
-    {{"COLOR", 0, 100, 70}, {"REVERB", 0, 100, 8},   {"DECAY", 0, 100, 25}, {"LEVEL", 0, 100, 80}},
-    {{"CUTOFF", 0, 100, 52}, {"RESON", 0, 100, 88},  {"KEY", 0, 100, 50},   {"-", 0, 0, 0}},
-    {{"ATTACK", 0, 100, 0}, {"ON", 0, 100, 0},       {"DECAY", 0, 100, 10},  {"OFF", 0, 100, 50}},
+    {{"COLOR", 0, 100, 50}, {"REVERB", 0, 100, 28},  {"DECAY", 0, 100, 55}, {"LEVEL", 0, 100, 78}},
+    {{"CUTOFF", 0, 100, 37}, {"RESON", 0, 100, 94},  {"KEY", 0, 100, 100},  {"-", 0, 0, 0}},   /* CUTOFF 37 + KEY 100: de resonantie valt in rust precies op de toon die je speelt */
+    {{"ATTACK", 0, 100, 30}, {"ON", 0, 100, 45},    {"DECAY", 0, 100, 64},  {"OFF", 0, 100, 57}},
     {{"ANGLE", 0, 0, 0},   {"-", 0, 0, 0},          {"-", 0, 0, 0},          {"-", 0, 0, 0}},
 };
 static const char *const VC_WAVE[4] = {"SIN", "TRI", "SAW", "SQR"};
@@ -363,38 +365,45 @@ static void vc_defaults(void)
     vc_set.octave = 0;
     vc_set.jang = 0;
     vc_set.jtilt = VC_JOY_TILT_DEF;
-    vc_set.fx_on = 0;                          /* de VCS 3 start puur: delay uit */
-    vc_set.fx[0] = 35; vc_set.fx[1] = 45; vc_set.fx[2] = 50; vc_set.fx[3] = 65;
+    vc_set.fx_on = 1;                          /* de Jarre-patch start met de ruime ping-pong delay aan (FX-led aan, FX-scherm dicht) */
+    vc_set.fx[0] = 45; vc_set.fx[1] = 28; vc_set.fx[2] = 66; vc_set.fx[3] = 55;   /* MIX 45, TIME 28 (ca. 253 ms = 3/4 van de puls), FDBK 66, TONE 55 */
     vc_set.rsv[0] = vc_set.rsv[1] = 0;
-    vc_set.loop = 1;                           /* de standaardpatch herhaalt zichzelf: een ratel */
-    vc_set.vern[0] = 625; vc_set.vern[1] = 500; vc_set.vern[2] = 802;   /* OSC 1 = +12 halve tonen (houten "tok"), OSC 3 = LFO van ca. 9 Hz */
+    vc_set.loop = 1;                           /* de trapezium herhaalt zichzelf (ca. 3 per seconde), zolang je een toets vasthoudt */
+    vc_set.vern[0] = 500; vc_set.vern[1] = 625; vc_set.vern[2] = 200;   /* OSC 1 = toets, OSC 2 = een octaaf hoger, OSC 3 = trage LFO van ca. 0,3 Hz */
     for (p = 0; p < 7; p++)
         for (k = 0; k < 4; k++)
             vc_set.v[p][k] = VC_PAR[p][k].def;
     for (p = 0; p < NSRC; p++)
         for (k = 0; k < NDST; k++)
             vc_set.m[p][k] = 0;
-    /* droge houten ratel (v1.5.0): de trapezium staat in lus met 2 ms attack, 2 ms on, 4 ms decay en
-     * ca. 64 ms off (ca. 14 klikken per seconde, met stilte ertussen). Elke klik is een kort stootje
-     * ruis plus een beetje oscillator door het resonante filter, dat bij elke klik even opengaat. */
-    vc_set.m[S_NOI][D_FIN] = 99;               /* korte stootjes ruis naar het filter ... */
-    vc_set.m[S_O1][D_FIN] = 30;                /* ... plus een houten "tok" van osc 1 ... */
+    /* Oxygene-achtig (v1.5.1): twee oscillatoren (osc 1 de toets, osc 2 een octaaf hoger en 6 cent hoog voor een
+     * zweving) door het resonante filter (RESON 94). GEEN ruis: er zit geen enkele NOISE-pen in de patch.
+     * De trapezium (ca. 3 per seconde, in lus) geeft elke noot een korte aanzet en een lange uitloop, laat de toonhoogte
+     * als een laser omlaag glijden (TRAP naar F1/F2) en veegt het filter open (TRAP naar CUT). Osc 3 is een trage
+     * LFO (ca. 0,3 Hz): hij laat het filter zweven en de toonhoogte een heel klein beetje drijven. De ping-pong
+     * delay staat op 3/4 van de puls, zodat de echo's tegen de puls in springen: een zwevend ruimte-arpeggio. */
+    vc_set.m[S_O1][D_FIN] = 70;                /* osc 1 en osc 2 naar het filter ... */
+    vc_set.m[S_O2][D_FIN] = 45;
     vc_set.m[S_FLT][D_OUT] = 99;               /* ... het filter naar de uitgang ... */
-    vc_set.m[S_NOI][D_OUT] = 15;               /* ... met een beetje droge ruis voor de scherpe rand van de klik ... */
-    vc_set.m[S_ENV][D_AMP] = 99;               /* ... de trapezium knipt alles aan en uit (volledige stilte tussen de klikken) ... */
-    vc_set.m[S_ENV][D_CUT] = 38;               /* ... en veegt bij elke klik het filter even open en weer dicht ... */
-    vc_set.m[S_O3][D_CUT] = 8;                 /* ... en osc 3 (ca. 9 Hz) laat elke klik net iets anders klinken */
+    vc_set.m[S_ENV][D_AMP] = 99;               /* ... de trapezium opent en sluit elke noot ... */
+    vc_set.m[S_ENV][D_CUT] = 45;               /* ... en veegt het filter open (ca. 2 octaven) ... */
+    vc_set.m[S_ENV][D_O1] = 20;                /* ... met een lasersweep: elke noot glijdt van ca. 0,8 octaaf hoger naar de toets ... */
+    vc_set.m[S_ENV][D_O2] = 10;                /* ... en osc 2 doet dat half zo diep ... */
+    vc_set.m[S_O3][D_CUT] = 20;                /* ... de trage LFO laat het filter zweven (ca. 1 octaaf heen en weer) ... */
+    vc_set.m[S_O3][D_O1] = 1;                  /* ... en laat de twee oscillatoren zachtjes tegen elkaar in drijven. */
+    vc_set.m[S_O3][D_O2] = -1;
 }
 
 void app_init(void)
 {
     static vc_old_t old;
     if (plat_store_load(OBJ_SETTINGS, &vc_set, sizeof vc_set) == (int)sizeof vc_set && vc_set.magic == VC_MAGIC) {
-        /* een v1.5.x-patch: klaar */
+        /* een v1.5.1-patch: klaar */
     } else if (plat_store_load(OBJ_SETTINGS, &old, sizeof old) == (int)sizeof old &&
                (old.magic == VC_MAGIC_V12 || old.magic == VC_MAGIC_V11)) {   /* een oude patch: alles blijft, de rest krijgt de standaard */
         int p, k;
         vc_defaults();
+        vc_set.fx_on = 0;                      /* een oude patch had geen delay: die start zoals voorheen met de delay uit */
         for (p = 0; p < 7; p++) for (k = 0; k < 4; k++) vc_set.v[p][k] = old.v[p][k];
         for (p = 0; p < NSRC; p++) for (k = 0; k < NDST; k++) vc_set.m[p][k] = old.m[p][k];
         for (k = 0; k < 3; k++) vc_set.vern[k] = old.vern[k];
