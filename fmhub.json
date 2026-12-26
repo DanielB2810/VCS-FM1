@@ -1,10 +1,9 @@
 {
-    "what": "[FINAL RELEASE v1.5.1] VCS3-inspired synthesizer firmware for the M-WAVE FM-1 featuring a modulation matrix and virtual joystick control. Compatible with both Puya and UC25HQ80 flash chips.",
-
-  "author": "DanielB",
-  "kinds": ["synth"],
-  "image": "docs/card.png",
-  "color": "#FF7A00",
-  "sounds": "own",
-  "verify": "hub-c2092ed6"
+    "what": "[FINAL RELEASE v1.5.1 + PDF MANUAL] VCS3-inspired synthesizer firmware for the M-WAVE FM-1 featuring a 9x9 modulation matrix, virtual joystick, stereo ping-pong delay, and a 20-page illustrated User Manual & Patch Book (see docs/ or Releases). Compatible with both Puya and UC25HQ80 flash chips.",
+    "author": "DanielB",
+    "kinds": ["synth"],
+    "image": "docs/card.png",
+    "color": "#FF7A00",
+    "sounds": "own",
+    "verify": "hub c2092cd6"
 }
