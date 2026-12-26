@@ -1,7 +1,9 @@
 {
-    "what": "[FINAL v1.5.1 + PDF MANUAL] VCS3-inspired synth for M-VAVE FM-1 with 9x9 matrix, joystick, stereo delay & 20-page User Manual. Puya & UC25HQ80 compatible.",
+    "what": "VCS3-inspired synthesizer firmware for M-VAVE FM-1 with 9x9 matrix, virtual joystick, stereo ping-pong delay, and a 20-page illustrated User Manual. Puya & UC25HQ80 compatible.",
     "author": "DanielB",
     "kinds": ["synth"],
+    "cheat": "https://github.com/DanielB2810/VCS-FM1/releases/download/v1.5.1a/VCS3_FM-1_User_Manual_v1.5.1.pdf",
+
     "image": "docs/card.png",
     "color": "#FF7A00",
     "sounds": "own",
