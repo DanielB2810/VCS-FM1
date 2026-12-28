@@ -1,5 +1,6 @@
 name: release
 on:
+  workflow_dispatch:
   push:
     tags: ["v*"]
 jobs:
@@ -10,5 +11,5 @@ jobs:
       id-token: write
       attestations: write
     with:
-      build: ./build.sh --release "${GITHUB_REF_NAME#v}"
+      build: ./build.sh --release "1.10.1"
       packages: build/*.fwsc
