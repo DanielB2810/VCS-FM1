@@ -1,0 +1,101 @@
+# SPDX-License-Identifier: MPL-2.0
+# Known vulnerabilities accepted in the build image (tools/toolchain.lock build-image), for
+# tools/osv_scan.sh --config. Each is in a distroless base package (glibc, the gcc-14 runtime libraries, zlib, openssl) with no
+# fix in Debian 13 yet (only in unstable); distroless rebuilds when Debian ships one. Exposure: the container has no
+# network, no capabilities, a read-only root (busybox is its one shell, the keep-alive), and runs only JieLi's compiler on this repository's sources.
+# Every entry expires: after ignoreUntil the scan fails again, so each is re-checked (update the digest first).
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2010-4756"
+ignoreUntil = 2027-01-15
+reason = "glibc in the distroless build image: no fix in Debian 13 yet; offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2018-20796"
+ignoreUntil = 2027-01-15
+reason = "glibc in the distroless build image: no fix in Debian 13 yet; offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2019-1010022"
+ignoreUntil = 2027-01-15
+reason = "glibc in the distroless build image: no fix in Debian 13 yet; offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2019-1010023"
+ignoreUntil = 2027-01-15
+reason = "glibc in the distroless build image: no fix in Debian 13 yet; offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2019-1010024"
+ignoreUntil = 2027-01-15
+reason = "glibc in the distroless build image: no fix in Debian 13 yet; offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2019-1010025"
+ignoreUntil = 2027-01-15
+reason = "glibc in the distroless build image: no fix in Debian 13 yet; offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2019-9192"
+ignoreUntil = 2027-01-15
+reason = "glibc in the distroless build image: no fix in Debian 13 yet; offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2026-102010"
+ignoreUntil = 2027-01-15
+reason = "gcc-14 in the distroless build image: no fix in Debian 13 yet; offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2026-114690"
+ignoreUntil = 2027-01-15
+reason = "gcc-14 in the distroless build image: no fix in any Debian release yet (published 2026-10-30); offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2026-114691"
+ignoreUntil = 2027-01-15
+reason = "gcc-14 in the distroless build image: no fix in any Debian release yet (published 2026-10-30); offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2026-115455"
+ignoreUntil = 2027-01-15
+reason = "gcc-14 in the distroless build image: no fix in any Debian release yet (published 2026-10-30); offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2026-115456"
+ignoreUntil = 2027-01-15
+reason = "gcc-14 (libstdc++ std::from_chars over-read) in the distroless build image: no fix in any Debian release yet (published 2026-10-30); offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2026-95619"
+ignoreUntil = 2027-01-15
+reason = "gcc-14 in the distroless build image: no fix in Debian 13 yet; offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2026-125709"
+ignoreUntil = 2027-01-15
+reason = "libstdc++ (a file stream's buffer grows on failed writes) in the distroless build image: no fix in any Debian release yet (published 2026-11-10); the compiler's writes go to its own build directory; offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2026-95690"
+ignoreUntil = 2027-01-15
+reason = "openssl (out-of-sequence DTLS handshake fragments each take a full-size reassembly buffer) in the distroless build image: no fix in any Debian release yet (published 2026-11-18); the compiler speaks no DTLS, or any network; offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2026-121481"
+ignoreUntil = 2027-01-15
+reason = "openssl (EVP_EncodeBlock's output size overflows for an input near INT_MAX) in the distroless build image: no fix in any Debian release yet (published 2026-11-18); the compiler does no base64 encoding through openssl; offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2026-145112"
+ignoreUntil = 2027-01-15
+reason = "glibc (regcomp/regexec use after free on a failed allocation) in the distroless build image: no fix in any Debian release yet (published 2026-12-08); offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2026-146837"
+ignoreUntil = 2027-01-15
+reason = "glibc (catopen accepts a LANG with '/' or '..') in the distroless build image: no fix in any Debian release yet (published 2026-12-08); offline, unprivileged compile-only container"
+
+[[IgnoredVulns]]
+id = "DEBIAN-CVE-2026-146838"
+ignoreUntil = 2027-01-15
+reason = "glibc (MB_CUR_MAX 1 for CP1255, wcrtomb overflow) in the distroless build image: no fix in any Debian release yet (published 2026-12-08); offline, unprivileged compile-only container"
