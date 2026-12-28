@@ -10,5 +10,6 @@ jobs:
       id-token: write
       attestations: write
     with:
-      build: python3 tools/build.py . --release "${GITHUB_REF_NAME#v}"
+     build: ./build.sh --release "${GITHUB_REF_NAME#v}"
+
       packages: build/*.fwsc
