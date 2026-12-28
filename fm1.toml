@@ -1,5 +1,5 @@
 name = "VCS3"
-id_prefix = "FM-1_88"
+id_prefix = "FM-1_71"
 usb_manufacturer = "DIY"
 usb_product = "VCS 3 FM-1"
 ble = false
