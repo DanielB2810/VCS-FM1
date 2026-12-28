@@ -11,5 +11,5 @@ jobs:
       id-token: write
       attestations: write
     with:
-      build: sh ./build.sh --release "1.10.1"
+      build: sh ./build.sh . --release "1.10.1"
       packages: build/*.fwsc
