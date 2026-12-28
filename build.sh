@@ -12,10 +12,17 @@ PY="${PYTHON:-python3}"
 mkdir -p app
 cp app.c app.h fm1.toml app/
 
+# Copy the screen-reader words file.
 if [ -f words.tsv ]; then
     cp words.tsv app/
+elif [ -f template/words.tsv ]; then
+    cp template/words.tsv app/
+else
+    echo "ERROR: words.tsv not found"
+    exit 1
 fi
 
+# Copy documentation if available.
 if [ -d docs ]; then
     cp -R docs app/
 fi
@@ -33,16 +40,8 @@ if [ ! -d bsp ]; then
     cd "$OLDPWD"
     cp -R /tmp/vcs3-fm1-base/bsp ./bsp
 
-    # Supply missing font assets without overwriting existing ones.
+    # Supply missing font assets.
     if [ -d /tmp/vcs3-fm1-base/assets/fonts ]; then
         mkdir -p assets/fonts
         cp -n /tmp/vcs3-fm1-base/assets/fonts/* assets/fonts/
-    fi
-fi
-
-# Verify required files.
-test -f bsp/loader/crt0_ldr.S
-test -f bsp/loader/loader.c
-test -f app/fm1.toml
-
-exec "$PY" tools/build.py app "$@"
+ 
