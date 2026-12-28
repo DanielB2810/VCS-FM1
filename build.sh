@@ -23,7 +23,7 @@ fi
 # Obtain the platform files if they are missing.
 if [ ! -d bsp ]; then
     git clone --recursive \
-        https://github.com/DanielB2810/fm1-base.git \
+        https://github.com/charlesvestal/fm1-base.git \
         /tmp/vcs3-fm1-base
 
     cd /tmp/vcs3-fm1-base
